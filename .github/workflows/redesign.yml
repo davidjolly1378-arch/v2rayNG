@@ -1,0 +1,109 @@
+name: Redesign Workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_changes:
+        description: "Commit changes made by the redesign script back to master"
+        type: boolean
+        default: true
+      build_after:
+        description: "Start the Android Build Workflow afterwards"
+        type: boolean
+        default: true
+
+concurrency:
+  group: redesign-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  redesign:
+    name: Apply and check the V2Zaki redesign
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Apply redesign script (if present)
+        run: |
+          if [ -f .github/redesign/apply.py ]; then
+            echo "Running .github/redesign/apply.py"
+            python3 .github/redesign/apply.py
+          else
+            echo "No .github/redesign/apply.py found - running checks only."
+          fi
+
+      - name: Validate Android resources
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = [f for f in glob.glob("V2rayNG/app/src/**/*.xml", recursive=True)]
+          bad = 0
+          for f in files:
+              try:
+                  ET.parse(f)
+              except ET.ParseError as e:
+                  bad += 1
+                  print(f"::error file={f}::{e}")
+          print(f"Checked {len(files)} XML files, {bad} problem(s).")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Check V2Zaki branding
+        run: |
+          python3 - <<'PY'
+          import glob, re
+          ok = missing = 0
+          for f in sorted(glob.glob("V2rayNG/app/src/main/res/values*/strings.xml")):
+              m = re.search(r'name="app_name"[^>]*>([^<]*)<', open(f, encoding="utf-8").read())
+              if m and m.group(1) == "V2Zaki":
+                  ok += 1
+              else:
+                  missing += 1
+                  print(f"::warning file={f}::app_name is '{m.group(1) if m else 'missing'}', expected V2Zaki")
+          print(f"app_name = V2Zaki in {ok} file(s), not yet in {missing}.")
+          PY
+
+      - name: Commit changes
+        id: commit
+        if: ${{ inputs.commit_changes }}
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing to commit."
+          else
+            git commit -m "Apply V2Zaki redesign"
+            git push
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Start Android Build Workflow
+        if: ${{ inputs.build_after }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run android-build.yml --ref "${{ github.ref_name }}"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Redesign Workflow"
+            echo "- Branch: \`${{ github.ref_name }}\`"
+            echo "- Changes committed: \`${{ steps.commit.outputs.pushed || 'skipped' }}\`"
+            echo "- Build started: \`${{ inputs.build_after }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
