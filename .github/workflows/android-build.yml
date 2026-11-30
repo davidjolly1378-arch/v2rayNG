@@ -1,0 +1,192 @@
+name: Android Build Workflow
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - "**.md"
+      - "fastlane/**"
+      - ".github/ISSUE_TEMPLATE/**"
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  APP_NAME: V2Zaki
+  NDK_VERSION: "30.0.16248370"
+
+jobs:
+  build:
+    name: Build V2Zaki APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: "14742923"
+          packages: "platforms;android-37.1 build-tools;37.0.0 platform-tools"
+
+      - name: Install NDK
+        run: |
+          echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --channel=0 --install "ndk;${NDK_VERSION}"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          GRADLE_FILE="${GITHUB_WORKSPACE}/V2rayNG/app/build.gradle.kts"
+          if ! grep -q 'ndkVersion' "$GRADLE_FILE"; then
+            sed -i "/namespace = \"/a\\    ndkVersion = \"${NDK_VERSION}\"" "$GRADLE_FILE"
+          fi
+          grep -n 'ndkVersion' "$GRADLE_FILE"
+
+      - name: Restore cached libhevtun
+        id: cache-libhevtun-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/libs
+          key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+
+      - name: Build libhevtun
+        if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
+        run: bash compile-hevtun.sh
+
+      - name: Save libhevtun
+        if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/libs
+          key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+
+      - name: Copy libhevtun
+        run: cp -r "${{ github.workspace }}/libs" "${{ github.workspace }}/V2rayNG/app"
+
+      - name: Fetch AndroidLibXrayLite tag
+        run: |
+          pushd AndroidLibXrayLite
+          CURRENT_TAG="$(git describe --tags --abbrev=0)"
+          echo "Current tag in this repo: $CURRENT_TAG"
+          echo "CURRENT_TAG=$CURRENT_TAG" >> "$GITHUB_ENV"
+          popd
+
+      - name: Download libv2ray
+        uses: robinraju/release-downloader@v1.13
+        with:
+          repository: "2dust/AndroidLibXrayLite"
+          tag: ${{ env.CURRENT_TAG }}
+          fileName: "libv2ray.aar"
+          out-file-path: V2rayNG/app/libs/
+
+      - name: Setup Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          build-root-directory: ./V2rayNG
+
+      - name: Prepare signing key
+        env:
+          KS_B64: ${{ secrets.APP_KEYSTORE_BASE64 }}
+          KS_PASS_IN: ${{ secrets.APP_KEYSTORE_PASSWORD }}
+          KS_ALIAS_IN: ${{ secrets.APP_KEYSTORE_ALIAS }}
+          KEY_PASS_IN: ${{ secrets.APP_KEY_PASSWORD }}
+        run: |
+          KS="$RUNNER_TEMP/v2zaki.jks"
+          if [ -n "$KS_B64" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$KS"
+            KS_PASS="$KS_PASS_IN"; KS_ALIAS="$KS_ALIAS_IN"; KEY_PASS="${KEY_PASS_IN:-$KS_PASS_IN}"
+            echo "SIGN_MODE=your release key" >> "$GITHUB_ENV"
+          else
+            KS_PASS="v2zaki-ci-temp"; KS_ALIAS="v2zaki"; KEY_PASS="$KS_PASS"
+            keytool -genkeypair -keystore "$KS" -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KEY_PASS" -dname "CN=V2Zaki, O=V2Zaki, C=US" >/dev/null 2>&1
+            echo "SIGN_MODE=a TEMPORARY key (add the APP_KEYSTORE_* secrets so new builds install over old ones)" >> "$GITHUB_ENV"
+            echo "::warning::APP_KEYSTORE_BASE64 secret not found - signing with a temporary key."
+          fi
+          echo "::add-mask::$KS_PASS"
+          {
+            echo "KS_FILE=$KS"
+            echo "KS_PASS=$KS_PASS"
+            echo "KS_ALIAS=$KS_ALIAS"
+            echo "KEY_PASS=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release APKs
+        working-directory: ${{ github.workspace }}/V2rayNG
+        run: |
+          echo "sdk.dir=${ANDROID_HOME}" > local.properties
+          chmod 755 gradlew
+          ./gradlew assemblePlaystoreRelease --stacktrace \
+            -Pandroid.injected.signing.store.file="$KS_FILE" \
+            -Pandroid.injected.signing.store.password="$KS_PASS" \
+            -Pandroid.injected.signing.key.alias="$KS_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+
+      - name: Collect APKs
+        run: |
+          set -euo pipefail
+          OUT="V2rayNG/app/build/outputs/apk/playstore/release"
+          VER="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' V2rayNG/app/build.gradle.kts | head -n 1)"
+          mkdir -p dist/universal dist/arm64-v8a dist/armv7a
+          ls -la "$OUT"
+          for apk in "$OUT"/*.apk; do
+            low="$(basename "$apk" | tr 'A-Z' 'a-z')"
+            case "$low" in
+              *arm64-v8a*)   dest="dist/arm64-v8a/${APP_NAME}_${VER}_arm64-v8a.apk" ;;
+              *armeabi-v7a*) dest="dist/armv7a/${APP_NAME}_${VER}_armeabi-v7a.apk" ;;
+              *universal*)   dest="dist/universal/${APP_NAME}_${VER}_universal.apk" ;;
+              *) echo "skip $low"; continue ;;
+            esac
+            cp "$apk" "$dest"
+          done
+          for d in universal arm64-v8a armv7a; do
+            ls dist/$d/*.apk >/dev/null 2>&1 || { echo "::error::No $d APK was produced"; exit 1; }
+          done
+          {
+            echo "### ${APP_NAME} ${VER}"
+            echo ""
+            echo "Signed with ${SIGN_MODE}."
+            echo ""
+            echo "| Build | File | Size |"
+            echo "|---|---|---|"
+            for f in dist/*/*.apk; do echo "| $(basename "$(dirname "$f")") | $(basename "$f") | $(du -h "$f" | cut -f1) |"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload - Universal
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-Universal
+          path: dist/universal/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload - ARM64-v8a
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-ARM64-v8a
+          path: dist/arm64-v8a/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload - ARMv7a
+        uses: actions/upload-artifact@v7
+        with:
+          name: V2Zaki-ARMv7a
+          path: dist/armv7a/*.apk
+          if-no-files-found: error
+          retention-days: 30
