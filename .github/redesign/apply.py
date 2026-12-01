@@ -193,6 +193,14 @@ if new != text:
     strings.write_text(new, encoding="utf-8")
     print("rebranded values/strings.xml")
 
+# 3b) one unified name everywhere (quick-settings tile label)
+src_strings = strings.read_text(encoding="utf-8")
+tile_old = '<string name="app_tile_name">Switch</string>'
+if tile_old in src_strings:
+    strings.write_text(src_strings.replace(tile_old, '<string name="app_tile_name" translatable="false">V2Zaki</string>'),
+                       encoding="utf-8")
+    print("renamed quick tile to V2Zaki")
+
 # 4) keep the Xray core code path identical after the application id change
 utils = JAVA / "util" / "Utils.kt"
 src = utils.read_text(encoding="utf-8")

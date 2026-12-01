@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -162,15 +164,21 @@ private fun Header(dark: Boolean, onAdd: () -> Unit, onToggleTheme: () -> Unit) 
                 drawLine(bg, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), w, StrokeCap.Round)
             }
         }
-        Text(
-            text = "V2ZAKI",
+        Row(
             modifier = Modifier.weight(1f),
-            textAlign = TextAlign.Center,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 6.sp,
-            color = fg,
-        )
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ShieldMark(fg, Modifier.size(15.dp, 18.75.dp))
+            Spacer(Modifier.width(9.dp))
+            Text(
+                text = "V2Zaki",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp,
+                color = fg,
+            )
+        }
         RoundButton(
             fill = soft,
             description = if (dark) "Switch to light mode" else "Switch to dark mode",
@@ -202,6 +210,24 @@ private fun Header(dark: Boolean, onAdd: () -> Unit, onToggleTheme: () -> Unit) 
                 }
             }
         }
+    }
+}
+
+/** The V2Zaki logo: a shield. Same shape as the launcher and notification icons. */
+@Composable
+private fun ShieldMark(color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val p = Path()
+        p.moveTo(w * 0.5f, 0f)
+        p.lineTo(w, h * 0.15f)
+        p.lineTo(w, h * 0.475f)
+        p.cubicTo(w, h * 0.71f, w * 0.7875f, h * 0.915f, w * 0.5f, h)
+        p.cubicTo(w * 0.2125f, h * 0.915f, 0f, h * 0.71f, 0f, h * 0.475f)
+        p.lineTo(0f, h * 0.15f)
+        p.close()
+        drawPath(p, color)
     }
 }
 
@@ -548,6 +574,13 @@ private fun Splash(onDone: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ShieldMark(
+                fg,
+                Modifier
+                    .size(34.dp, 42.5.dp)
+                    .graphicsLayer { alpha = intro.value },
+            )
+            Spacer(Modifier.height(24.dp))
             Text(
                 text = "Hassan Zakizadeh",
                 fontSize = 26.sp,
